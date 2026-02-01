@@ -1,0 +1,186 @@
+package keymanager
+
+import (
+	"context"
+	"crypto"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+type KeyParser interface {
+	ParsePublic(data []byte) (crypto.PublicKey, error)
+	ParsePrivate(data []byte) (crypto.PrivateKey, error)
+}
+
+type KeyStorage interface {
+	GetPublicKeys(ctx context.Context) (*Keys, error)
+}
+
+type Config struct {
+	RefreshTime time.Duration `env:"KEY_MANAGER_REFRESH_KEY_DURATION"`
+}
+
+type Snapshot struct { // 6 machine word
+	publicKeys    map[string]crypto.PublicKey
+	publicKeysRaw map[string][]byte
+	activeKeyId   string
+	privateKey    crypto.PrivateKey
+}
+
+type KeyManager struct {
+	cfg       *Config
+	refreshMu sync.Mutex
+
+	snapshot atomic.Pointer[Snapshot]
+
+	keyStorage KeyStorage
+	keyParser  KeyParser
+}
+
+type Keys struct {
+	PublicKeys       map[string][]byte
+	ActivePrivateKey []byte
+	ActiveKeyID      string
+}
+
+const baseRefreshTimeout = 1 * time.Hour
+
+func New(ctx context.Context, keyStorage KeyStorage, parser KeyParser, cfg *Config) (*KeyManager, error) {
+	const op = "keymanager.New"
+
+	if cfg == nil {
+		cfg = &Config{RefreshTime: baseRefreshTimeout}
+	}
+
+	km := &KeyManager{
+		refreshMu:  sync.Mutex{},
+		keyStorage: keyStorage,
+		keyParser:  parser,
+	}
+
+	if err := km.RefreshKeys(ctx); err != nil {
+		return nil, fmt.Errorf("%s -> %w", op, err)
+	}
+
+	if cfg.RefreshTime != 0 {
+		go km.refreshTask(ctx)
+	}
+
+	return km, nil
+}
+
+func (m *KeyManager) getSnapshot() *Snapshot {
+	return m.snapshot.Load()
+}
+
+func (m *KeyManager) PrivateKey() crypto.PrivateKey {
+	return m.getSnapshot().privateKey
+}
+
+func (m *KeyManager) PublicKeys() map[string]crypto.PublicKey {
+	return m.getSnapshot().publicKeys
+}
+
+func (m *KeyManager) PublicKeysPem() map[string][]byte {
+	return m.getSnapshot().publicKeysRaw
+}
+
+func (m *KeyManager) ActivePublicKeyID() string {
+	return m.getSnapshot().activeKeyId
+}
+
+func (m *KeyManager) ActivePublicKey() (crypto.PublicKey, string, error) {
+	s := m.getSnapshot()
+	key, ok := s.publicKeys[s.activeKeyId]
+	if !ok {
+		return nil, "", errors.New("active public key not found in current snapshot")
+	}
+
+	return key, s.activeKeyId, nil
+}
+
+func (m *KeyManager) GetState() *Snapshot {
+	return m.getSnapshot()
+}
+
+func (m *KeyManager) RefreshKeys(ctx context.Context) (err error) {
+	const op = "keymanager.RefreshKeys"
+
+	// block so that several goroutines do not start updating at the same time
+	m.refreshMu.Lock()
+	defer m.refreshMu.Unlock()
+
+	keys, err := m.keyStorage.GetPublicKeys(ctx)
+	if err != nil {
+		return fmt.Errorf("%s - get key error -> %w", op, err)
+	}
+
+	if keys.ActiveKeyID == "" {
+		return fmt.Errorf("%s - invalid public key id -> %w", op, err)
+	}
+
+	if len(keys.PublicKeys) <= 0 {
+		return fmt.Errorf("%s - no public keys -> %w", op, err)
+	}
+
+	if len(keys.ActivePrivateKey) == 0 {
+		return fmt.Errorf("%s - no private key -> %w", op, err)
+	}
+
+	newSnapshot := &Snapshot{
+		publicKeys:    make(map[string]crypto.PublicKey),
+		publicKeysRaw: make(map[string][]byte),
+		activeKeyId:   "",
+		privateKey:    nil,
+	}
+
+	privateKey, err := m.keyParser.ParsePrivate(keys.ActivePrivateKey)
+	if err != nil {
+		return fmt.Errorf("%s - parse private key error -> %w", op, err)
+	}
+
+	newSnapshot.privateKey = privateKey
+
+	for k, v := range keys.PublicKeys {
+		publicKey, err := m.keyParser.ParsePublic(v)
+		if err != nil {
+			return fmt.Errorf("%s - parse public key error [%s] -> %w", op, k, err)
+		}
+
+		newSnapshot.publicKeys[k] = publicKey
+	}
+
+	newSnapshot.activeKeyId = keys.ActiveKeyID
+	newSnapshot.publicKeysRaw = keys.PublicKeys
+
+	m.snapshot.Store(newSnapshot)
+
+	return nil
+}
+
+func (m *KeyManager) refreshTask(ctx context.Context) {
+	const op = "keymanager.refreshTask"
+	ticker := time.NewTicker(m.cfg.RefreshTime)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ticker.C:
+			ctx, cancel := context.WithTimeout(ctx, time.Minute*10)
+			err := m.RefreshKeys(ctx)
+			cancel()
+
+			if err != nil {
+				slog.Log(nil, slog.LevelError, "failed to refresh keys",
+					slog.String("error", err.Error()),
+					slog.String("retry_in", m.cfg.RefreshTime.String()))
+			}
+		case <-ctx.Done():
+			return
+		}
+	}
+}
