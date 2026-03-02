@@ -57,6 +57,7 @@ func New(ctx context.Context, keyStorage KeyStorage, parser KeyParser, cfg *Conf
 	}
 
 	km := &KeyManager{
+		cfg:        cfg,
 		refreshMu:  sync.Mutex{},
 		keyStorage: keyStorage,
 		keyParser:  parser,
