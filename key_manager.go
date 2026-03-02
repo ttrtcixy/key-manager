@@ -27,7 +27,7 @@ type Config struct {
 type Snapshot struct { // 6 machine word
 	publicKeys    map[string]crypto.PublicKey
 	publicKeysRaw map[string][]byte
-	activeKeyId   string
+	activeKeyID   string
 	privateKey    crypto.PrivateKey
 }
 
@@ -90,17 +90,18 @@ func (m *KeyManager) PublicKeysPem() map[string][]byte {
 }
 
 func (m *KeyManager) ActivePublicKeyID() string {
-	return m.getSnapshot().activeKeyId
+	return m.getSnapshot().activeKeyID
 }
 
 func (m *KeyManager) ActivePublicKey() (crypto.PublicKey, string, error) {
 	s := m.getSnapshot()
-	key, ok := s.publicKeys[s.activeKeyId]
+
+	key, ok := s.publicKeys[s.activeKeyID]
 	if !ok {
 		return nil, "", errors.New("active public key not found in current snapshot")
 	}
 
-	return key, s.activeKeyId, nil
+	return key, s.activeKeyID, nil
 }
 
 func (m *KeyManager) GetState() *Snapshot {
@@ -123,7 +124,7 @@ func (m *KeyManager) RefreshKeys(ctx context.Context) (err error) {
 		return fmt.Errorf("%s - invalid public key id -> %w", op, err)
 	}
 
-	if len(keys.PublicKeys) <= 0 {
+	if len(keys.PublicKeys) == 0 {
 		return fmt.Errorf("%s - no public keys -> %w", op, err)
 	}
 
@@ -134,7 +135,7 @@ func (m *KeyManager) RefreshKeys(ctx context.Context) (err error) {
 	newSnapshot := &Snapshot{
 		publicKeys:    make(map[string]crypto.PublicKey),
 		publicKeysRaw: make(map[string][]byte),
-		activeKeyId:   "",
+		activeKeyID:   "",
 		privateKey:    nil,
 	}
 
@@ -154,7 +155,7 @@ func (m *KeyManager) RefreshKeys(ctx context.Context) (err error) {
 		newSnapshot.publicKeys[k] = publicKey
 	}
 
-	newSnapshot.activeKeyId = keys.ActiveKeyID
+	newSnapshot.activeKeyID = keys.ActiveKeyID
 	newSnapshot.publicKeysRaw = keys.PublicKeys
 
 	m.snapshot.Store(newSnapshot)
