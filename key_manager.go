@@ -160,8 +160,10 @@ func (m *KeyManager) RefreshKeys(ctx context.Context) (err error) {
 
 	newSnapshot.privateKey = privateKey
 
+	var publicKey crypto.PublicKey
+
 	for k, v := range keys.PublicKeys {
-		publicKey, err := m.keyParser.ParsePublic(v)
+		publicKey, err = m.keyParser.ParsePublic(v)
 		if err != nil {
 			return fmt.Errorf("%s - parse public key error [%s] -> %w", op, k, err)
 		}
