@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -33,6 +34,7 @@ type Snapshot struct { // 6 machine word
 
 type KeyManager struct {
 	cfg       *Config
+	log       *slog.Logger
 	refreshMu sync.Mutex
 
 	snapshot atomic.Pointer[Snapshot]
@@ -49,8 +51,18 @@ type Keys struct {
 
 const baseRefreshTimeout = 1 * time.Hour
 
-func New(ctx context.Context, keyStorage KeyStorage, parser KeyParser, cfg *Config) (*KeyManager, error) {
+func New(
+	ctx context.Context,
+	log *slog.Logger,
+	keyStorage KeyStorage,
+	parser KeyParser,
+	cfg *Config,
+) (*KeyManager, error) {
 	const op = "keymanager.New"
+
+	if log == nil {
+		log = slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	}
 
 	if cfg == nil {
 		cfg = &Config{RefreshTime: baseRefreshTimeout}
@@ -58,6 +70,7 @@ func New(ctx context.Context, keyStorage KeyStorage, parser KeyParser, cfg *Conf
 
 	km := &KeyManager{
 		cfg:        cfg,
+		log:        log,
 		refreshMu:  sync.Mutex{},
 		keyStorage: keyStorage,
 		keyParser:  parser,
@@ -164,24 +177,27 @@ func (m *KeyManager) RefreshKeys(ctx context.Context) (err error) {
 	return nil
 }
 
-func (m *KeyManager) refreshTask(ctx context.Context) {
+func (m *KeyManager) refreshTask(
+	ctx context.Context,
+) {
 	const op = "keymanager.refreshTask"
+
 	ticker := time.NewTicker(m.cfg.RefreshTime)
 	defer ticker.Stop()
 
 	for {
 		select {
 		case <-ticker.C:
-			ctx, cancel := context.WithTimeout(ctx, time.Minute*10)
-			err := m.RefreshKeys(ctx)
-			cancel()
+			fCtx, cancel := context.WithTimeout(ctx, time.Minute*10)
 
-			if err != nil {
-				slog.Log(ctx, slog.LevelError, "failed to refresh keys",
+			if err := m.RefreshKeys(fCtx); err != nil {
+				m.log.LogAttrs(ctx, slog.LevelError, "failed to refresh keys",
 					slog.String("op", op),
 					slog.String("error", err.Error()),
 					slog.String("retry_in", m.cfg.RefreshTime.String()))
 			}
+
+			cancel()
 		case <-ctx.Done():
 			return
 		}
