@@ -176,7 +176,8 @@ func (m *KeyManager) refreshTask(ctx context.Context) {
 			cancel()
 
 			if err != nil {
-				slog.Log(nil, slog.LevelError, "failed to refresh keys",
+				slog.Log(ctx, slog.LevelError, "failed to refresh keys",
+					slog.String("op", op),
 					slog.String("error", err.Error()),
 					slog.String("retry_in", m.cfg.RefreshTime.String()))
 			}
