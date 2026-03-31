@@ -22,7 +22,7 @@ type KeyStorage interface {
 }
 
 type Config struct {
-	RefreshTime time.Duration `env:"KEY_MANAGER_REFRESH_KEY_DURATION"`
+	RefreshInterval time.Duration `env:"KEY_MANAGER_REFRESH_INTERVAL"`
 }
 
 type Snapshot struct { // 6 machine word
@@ -65,7 +65,7 @@ func New(
 	}
 
 	if cfg == nil {
-		cfg = &Config{RefreshTime: baseRefreshTimeout}
+		cfg = &Config{RefreshInterval: baseRefreshTimeout}
 	}
 
 	km := &KeyManager{
@@ -80,7 +80,7 @@ func New(
 		return nil, fmt.Errorf("%s -> %w", op, err)
 	}
 
-	if cfg.RefreshTime != 0 {
+	if cfg.RefreshInterval != 0 {
 		go km.refreshTask(ctx)
 	}
 
@@ -122,6 +122,7 @@ func (m *KeyManager) GetState() *Snapshot {
 	return m.getSnapshot()
 }
 
+// todo allert if KeyStorage fell and no new keys arrive
 func (m *KeyManager) RefreshKeys(ctx context.Context) (err error) {
 	const op = "keymanager.RefreshKeys"
 
@@ -145,6 +146,9 @@ func (m *KeyManager) RefreshKeys(ctx context.Context) (err error) {
 	if len(keys.ActivePrivateKey) == 0 {
 		return fmt.Errorf("%s - no private key -> %w", op, err)
 	}
+
+	// todo decrypt key
+	//unhashPrivateKey :=
 
 	newSnapshot := &Snapshot{
 		publicKeys:    make(map[string]crypto.PublicKey),
@@ -175,28 +179,29 @@ func (m *KeyManager) RefreshKeys(ctx context.Context) (err error) {
 	newSnapshot.publicKeysRaw = keys.PublicKeys
 
 	m.snapshot.Store(newSnapshot)
+	m.log.LogAttrs(ctx, slog.LevelDebug, "Success update keys")
 
 	return nil
 }
 
 func (m *KeyManager) refreshTask(
 	ctx context.Context,
-) {
+) { // todo переделать, так как возможны проблемы из за неактуальных ключей
 	const op = "keymanager.refreshTask"
 
-	ticker := time.NewTicker(m.cfg.RefreshTime)
+	ticker := time.NewTicker(m.cfg.RefreshInterval)
 	defer ticker.Stop()
 
 	for {
 		select {
 		case <-ticker.C:
-			fCtx, cancel := context.WithTimeout(ctx, time.Minute*10)
+			fCtx, cancel := context.WithTimeout(ctx, time.Minute*2)
 
 			if err := m.RefreshKeys(fCtx); err != nil {
 				m.log.LogAttrs(ctx, slog.LevelError, "failed to refresh keys",
 					slog.String("op", op),
 					slog.String("error", err.Error()),
-					slog.String("retry_in", m.cfg.RefreshTime.String()))
+					slog.String("re_update_via", m.cfg.RefreshInterval.String()))
 			}
 
 			cancel()
